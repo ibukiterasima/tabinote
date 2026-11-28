@@ -234,10 +234,10 @@ function editor(rec){
     <p><button id="more" type="button">+ 写真を追加</button></p>
     <label>タイトル</label><input id="title" maxlength="80" value="${esc(rec?.title)}">
     <label>場所(任意)</label><input id="place" value="${esc(rec?.place)}">
-    ${rec ? '' : visHtml(null)}
+    ${visHtml(rec)}
     <p class="hint">写真は保存前に位置情報を取り除きます。</p>
     <p><button id="save" class="big">保存する</button></p>`;
-    drawList(); $('more').onclick = () => picker.click(); if (!rec) bindVis();
+    drawList(); $('more').onclick = () => picker.click(); bindVis();
     $('list').onclick = e => { const c = e.target.closest('[data-cap]'), r = e.target.closest('[data-rm]');
       if (c) { items[+c.dataset.cap].open = true; drawList(); $('list').querySelector(`textarea[data-i="${c.dataset.cap}"]`).focus(); }
       if (r) { items.splice(+r.dataset.rm, 1); drawList(); } };
@@ -251,6 +251,7 @@ function editor(rec){
     try {
       const dates = items.map(x => x.date).filter(Boolean).sort();
       const base = {title, place:$('place').value.trim() || null, visit_date:dates[0] || rec?.visit_date || null};
+      const settings = {visibility:$('vis').value, tags:readTags()};
       const paths = [];
       for (const it of items) { if (it.path) { paths.push(it.path); continue; }
         const p = `${user.id}/${crypto.randomUUID()}.jpg`;
@@ -258,14 +259,18 @@ function editor(rec){
         it.path = p; paths.push(p); }
       let rid;
       if (rec) {
-        const u = await sb.from('records').update({...base, cover_path:paths[0]}).eq('id', rec.id); if (u.error) throw u.error; rid = rec.id;
-        const gone = rec.entries.map(e => e.photo_path).filter(p => p && !paths.includes(p)); if (gone.length) await sb.storage.from('photos').remove(gone);
-        await sb.from('entries').delete().eq('record_id', rid);
+        const u = await sb.from('records').update({...base, ...settings, cover_path:paths[0]}).eq('id', rec.id); if (u.error) throw u.error; rid = rec.id;
+        const removed = await sb.from('entries').delete().eq('record_id', rid); if (removed.error) throw removed.error;
       } else {
-        const r = await sb.from('records').insert({...base, cover_path:paths[0], visibility:$('vis').value, tags:readTags()}).select().single(); if (r.error) throw r.error; rid = r.data.id;
+        const r = await sb.from('records').insert({...base, ...settings, cover_path:paths[0]}).select().single(); if (r.error) throw r.error; rid = r.data.id;
       }
       const ins = await sb.from('entries').insert(items.map((it, i) => ({record_id:rid, position:i, time_label:it.time, taken_date:it.date, body:it.caption.trim() || null, photo_path:it.path})));
       if (ins.error) throw ins.error;
+      if (rec) {
+        const keep = new Set(items.map(it => it.path));
+        const gone = rec.entries.map(e => e.photo_path).filter(p => p && !keep.has(p));
+        if (gone.length) { const removed = await sb.storage.from('photos').remove(gone); if (removed.error) console.error('写真の削除に失敗しました:', removed.error); }
+      }
       location.hash = '#r/' + rid;
     } catch (e) { alert('保存できませんでした: ' + e.message); $('save').disabled = false; $('save').textContent = '保存する'; }
   };
@@ -325,8 +330,9 @@ async function detail(id, token){
       if (u.error) return alert('変更できませんでした: ' + u.error.message); detail(id, token); }; }
   if ($('cp')) $('cp').onclick = () => navigator.clipboard.writeText(link).then(() => alert('コピーしました\n' + link));
   if ($('del')) $('del').onclick = async () => { if (!confirm('この記録を削除しますか?')) return;
-    const paths = ents.map(e => e.photo_path).filter(Boolean); if (paths.length) await sb.storage.from('photos').remove(paths);
-    await sb.from('records').delete().eq('id', rec.id); location.hash = '#home'; };
+    const removed = await sb.from('records').delete().eq('id', rec.id); if (removed.error) return alert('削除できませんでした: ' + removed.error.message);
+    const paths = ents.map(e => e.photo_path).filter(Boolean); if (paths.length) { const files = await sb.storage.from('photos').remove(paths); if (files.error) console.error('写真の削除に失敗しました:', files.error); }
+    location.hash = '#home'; };
 }
 window.addEventListener('resize', drawCurve);
 
@@ -348,3 +354,4 @@ window.addEventListener('hashchange', route);
 </script>
 </body>
 </html>
+
